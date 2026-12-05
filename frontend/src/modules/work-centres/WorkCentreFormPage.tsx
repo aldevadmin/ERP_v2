@@ -257,11 +257,17 @@ export default function WorkCentreFormPage() {
           </Text>
           <Text type="secondary" style={{ display: 'block', marginBottom: 16, fontSize: 13 }}>
             Which processes this work centre can run, and optionally its standard output/hour for
-            each.
+            each. This is also what decides its role on Packing's Today's Work screen — a process
+            with Good/Standard/Scrap outputs (e.g. "Sorting_Cleaning_Packing") puts it under Work
+            Centres with "Add Records"; anything else (e.g. "Boxing") puts it under Boxing with
+            "Add Boxing Record" instead.
           </Text>
           <Flex vertical gap={8} style={{ marginBottom: 16 }}>
             {workCentre.capabilities.length === 0 && (
-              <Text type="secondary">No processes mapped yet.</Text>
+              <Text type="secondary">
+                No processes mapped yet — add one below so this Work Centre can record on Today's
+                Work.
+              </Text>
             )}
             {workCentre.capabilities.map((capability) => (
               <div

@@ -219,13 +219,16 @@ class PackingDayClosure(BaseModel):
     """
 
     date = models.DateField(unique=True)
-    # A permanent snapshot of that date's pouches-vs-boxes reconciliation,
-    # taken at the moment of closing (see `services.close_pending_day`) —
-    # a soft warning, never blocking, but worth keeping as a log to
-    # analyse discrepancies later rather than only ever showing it live.
-    # One dict per Job released that date; shape is whatever
-    # `services.boxing_summary_for_allotment` returns, plus identifying
-    # fields. Empty for any date closed before Boxing existed.
+    # A permanent snapshot of that date's plates-vs-pouches-vs-boxes
+    # reconciliation, taken at the moment of closing (see
+    # `services.close_pending_day`) — a soft warning, never blocking, but
+    # worth keeping as a log to analyse discrepancies later rather than
+    # only ever showing it live. One dict per Job released that date;
+    # shape is whatever `services.packing_summary_for_allotment` returns,
+    # plus identifying fields. Field name kept as `boxing_reconciliation`
+    # (predates the plates-vs-pouches leg) rather than churning a
+    # migration for a label. Empty for any date closed before Boxing
+    # existed.
     boxing_reconciliation = models.JSONField(default=list, blank=True)
     organization = models.ForeignKey(
         "core.Organization", on_delete=models.PROTECT, related_name="packing_day_closures"
@@ -233,3 +236,38 @@ class PackingDayClosure(BaseModel):
 
     def __str__(self) -> str:
         return f"Closed: {self.date}"
+
+
+class PackingCorrection(BaseModel):
+    """A signed adjustment against one Job's Boxing output on an
+    already-closed day — the only correction mechanism this module
+    offers (see `services.apply_boxing_correction`). Nothing about the
+    original `BoxingRecord`/`PackingDayClosure` is ever edited or
+    reopened; this is a standalone audit row layered on top. Also posts
+    a real `export_orders.PackingTransaction` for the same signed delta
+    (`packing_transaction`), so the correction is visible wherever that
+    Job's normal summary transaction already is — `ExportOrderLine.
+    packed_cartons` just sums every transaction, so a negative correction
+    nets out automatically, no special-casing needed downstream.
+    """
+
+    allotment = models.ForeignKey(
+        PackingAllotment, on_delete=models.PROTECT, related_name="corrections"
+    )
+    boxes_adjustment = models.IntegerField()
+    reason = models.TextField()
+    packing_transaction = models.OneToOneField(
+        "export_orders.PackingTransaction",
+        on_delete=models.PROTECT,
+        related_name="packing_lite_correction",
+    )
+    organization = models.ForeignKey(
+        "core.Organization", on_delete=models.PROTECT, related_name="packing_lite_corrections"
+    )
+
+    class Meta:
+        ordering = ["-created_at"]
+
+    def __str__(self) -> str:
+        sign = "+" if self.boxes_adjustment > 0 else ""
+        return f"{self.allotment} — {sign}{self.boxes_adjustment} boxes"

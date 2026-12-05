@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Button, Flex, Select, Table, Tag, Typography, message } from 'antd'
+import { Button, Flex, Select, Table, Tag, Tooltip, Typography, message } from 'antd'
 import dayjs from 'dayjs'
 import { ApiError } from '../../shared/api/http'
 import SectionCard from '../../shared/components/SectionCard'
@@ -110,6 +110,32 @@ export default function TodaysWorkPage() {
 
   useEffect(loadBoxingRecords, [])
 
+  // Which recording action(s) a Work Centre supports comes straight off
+  // its configured process (`records_kind`, see `services.
+  // records_kind_for_work_centre`) — an unconfigured one stays in the
+  // main section with its one button disabled, rather than being hidden
+  // or guessed at.
+  const sortingWorkCentres = workCentres.filter((wc) => wc.records_kind !== 'BOXING')
+  const boxingWorkCentres = workCentres.filter((wc) => wc.records_kind === 'BOXING')
+
+  const statusColumn = {
+    title: 'Status',
+    dataIndex: 'status' as const,
+    render: (status: WorkCentreOperationalStatus, wc: WorkCentreRow) => (
+      <Select<WorkCentreOperationalStatus>
+        size="small"
+        value={status}
+        style={{ width: 120 }}
+        variant="borderless"
+        onChange={(value) => void handleStatusChange(wc, value)}
+        options={STATUS_OPTIONS.map((option) => ({
+          ...option,
+          label: <Tag color={STATUS_COLORS[option.value]}>{option.label}</Tag>,
+        }))}
+      />
+    ),
+  }
+
   return (
     <Flex vertical gap={16}>
       <SectionCard
@@ -173,52 +199,73 @@ export default function TodaysWorkPage() {
         />
       </SectionCard>
 
-      <SectionCard title="Work Centres">
+      <SectionCard title="Sorting/Counting/Pouching">
         <Table<WorkCentreRow>
           rowKey="id"
-          dataSource={workCentres}
+          dataSource={sortingWorkCentres}
           pagination={false}
+          tableLayout="fixed"
           locale={{ emptyText: 'No active Work Centres configured.' }}
           columns={[
-            { title: 'Work Centre', dataIndex: 'code' },
+            { title: 'Work Centre', dataIndex: 'code', width: 160 },
             { title: 'Name', dataIndex: 'name' },
-            {
-              title: 'Status',
-              dataIndex: 'status',
-              render: (status: WorkCentreOperationalStatus, wc) => (
-                <Select<WorkCentreOperationalStatus>
-                  size="small"
-                  value={status}
-                  style={{ width: 120 }}
-                  variant="borderless"
-                  onChange={(value) => void handleStatusChange(wc, value)}
-                  options={STATUS_OPTIONS.map((option) => ({
-                    ...option,
-                    label: <Tag color={STATUS_COLORS[option.value]}>{option.label}</Tag>,
-                  }))}
-                />
-              ),
-            },
+            { ...statusColumn, width: 160 },
             {
               title: '',
               key: 'actions',
-              render: (_, wc) => (
-                <Flex gap={8}>
+              width: 220,
+              render: (_, wc) => {
+                const unconfigured = wc.records_kind === 'UNCONFIGURED'
+                const button = (
                   <Button
                     size="small"
-                    disabled={wc.status === 'DOWN' || alreadyClosed}
+                    disabled={wc.status === 'DOWN' || alreadyClosed || unconfigured}
                     onClick={() => setRecordingFor(wc)}
                   >
                     Add Records
                   </Button>
-                  <Button
-                    size="small"
-                    disabled={wc.status === 'DOWN' || alreadyClosed}
-                    onClick={() => setBoxingFor(wc)}
-                  >
-                    Add Boxing Record
-                  </Button>
-                </Flex>
+                )
+                return unconfigured ? (
+                  <Tooltip title="No process configured for this Work Centre yet — set one under Capable Processes in Settings.">
+                    {button}
+                  </Tooltip>
+                ) : (
+                  button
+                )
+              },
+            },
+          ]}
+        />
+        {alreadyClosed && (
+          <Text type="secondary" style={{ fontSize: 12, display: 'block', marginTop: 8 }}>
+            Today's work is closed — no more records can be added.
+          </Text>
+        )}
+      </SectionCard>
+
+      <SectionCard title="Boxing">
+        <Table<WorkCentreRow>
+          rowKey="id"
+          dataSource={boxingWorkCentres}
+          pagination={false}
+          tableLayout="fixed"
+          locale={{ emptyText: 'No active Boxing Work Centres configured.' }}
+          columns={[
+            { title: 'Work Centre', dataIndex: 'code', width: 160 },
+            { title: 'Name', dataIndex: 'name' },
+            { ...statusColumn, width: 160 },
+            {
+              title: '',
+              key: 'actions',
+              width: 220,
+              render: (_, wc) => (
+                <Button
+                  size="small"
+                  disabled={wc.status === 'DOWN' || alreadyClosed}
+                  onClick={() => setBoxingFor(wc)}
+                >
+                  Add Boxing Record
+                </Button>
               ),
             },
           ]}

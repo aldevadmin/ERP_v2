@@ -3,7 +3,6 @@ import { Button, Progress, Select, Space, Table, Tooltip, Typography, message } 
 import { HistoryOutlined, InfoCircleOutlined, PlusOutlined } from '@ant-design/icons'
 import dayjs from 'dayjs'
 import SectionCard from '../../shared/components/SectionCard'
-import AddPackingTransactionModal from './AddPackingTransactionModal'
 import FulfilmentStatusTag, { type FulfilmentReadinessStatus } from './FulfilmentStatusTag'
 import { listPackingMonitor, listPackingTransactionsLog, listSkuSupplyPlans } from './api'
 import type { PackingMonitorRow, PackingTransactionLogEntry, SKUSupplyPlanSummary } from './types'
@@ -36,9 +35,6 @@ export default function ExportOrderPackingTab({ exportOrderId }: { exportOrderId
   const [transactionsPage, setTransactionsPage] = useState(1)
   const [transactionsPageSize, setTransactionsPageSize] = useState(10)
   const [transactionsSkuFilter, setTransactionsSkuFilter] = useState<number | undefined>(undefined)
-
-  const [modalOpen, setModalOpen] = useState(false)
-  const [modalPrefillSku, setModalPrefillSku] = useState<number | undefined>(undefined)
 
   const loadReadiness = useCallback(() => {
     setReadinessLoading(true)
@@ -84,24 +80,6 @@ export default function ExportOrderPackingTab({ exportOrderId }: { exportOrderId
       ? readinessRows
       : readinessRows.filter((row) => row.export_order_line === readinessSkuFilter)
 
-  const openModal = (prefillSku?: number) => {
-    setModalPrefillSku(prefillSku)
-    setModalOpen(true)
-  }
-
-  const closeModal = () => {
-    setModalOpen(false)
-    setModalPrefillSku(undefined)
-  }
-
-  const handleCreated = () => {
-    message.success('Packing transaction added.')
-    closeModal()
-    void loadReadiness()
-    setTransactionsPage(1)
-    void loadTransactions()
-  }
-
   return (
     <>
       <SectionCard
@@ -126,9 +104,11 @@ export default function ExportOrderPackingTab({ exportOrderId }: { exportOrderId
               showSearch
               optionFilterProp="label"
             />
-            <Button type="primary" icon={<PlusOutlined />} onClick={() => openModal()}>
-              Add Manual Transaction
-            </Button>
+            <Tooltip title="Manual entry is disabled for now — packing transactions are posted automatically from the Packing module.">
+              <Button type="primary" icon={<PlusOutlined />} disabled>
+                Add Manual Transaction
+              </Button>
+            </Tooltip>
           </Space>
         }
       >
@@ -202,21 +182,19 @@ export default function ExportOrderPackingTab({ exportOrderId }: { exportOrderId
             {
               title: 'Actions',
               key: 'actions',
-              render: (_, record) => (
-                <Button
-                  size="small"
-                  icon={<PlusOutlined />}
-                  onClick={() => openModal(record.export_order_line)}
-                >
-                  Add Transaction
-                </Button>
+              render: () => (
+                <Tooltip title="Manual entry is disabled for now — packing transactions are posted automatically from the Packing module.">
+                  <Button size="small" icon={<PlusOutlined />} disabled>
+                    Add Transaction
+                  </Button>
+                </Tooltip>
               ),
             },
           ]}
         />
         <Text type="secondary" style={{ fontSize: 12 }}>
-          <InfoCircleOutlined /> Packing progress is calculated from manual packing transactions.
-          Transactions can be added per SKU.
+          <InfoCircleOutlined /> Packing progress is calculated from packing transactions, posted
+          automatically from the Packing module. Manual entry is disabled for now.
         </Text>
       </SectionCard>
 
@@ -227,7 +205,7 @@ export default function ExportOrderPackingTab({ exportOrderId }: { exportOrderId
             <Text strong>Recent Packing Transactions</Text>
             <div>
               <Text type="secondary" style={{ fontSize: 12 }}>
-                Manual entries can be added per SKU from the readiness table.
+                Posted automatically from the Packing module — manual entry is disabled for now.
               </Text>
             </div>
           </div>
@@ -313,15 +291,6 @@ export default function ExportOrderPackingTab({ exportOrderId }: { exportOrderId
           ]}
         />
       </SectionCard>
-
-      <AddPackingTransactionModal
-        open={modalOpen}
-        exportOrderId={exportOrderId}
-        skuOptions={skuOptions}
-        prefillSku={modalPrefillSku}
-        onClose={closeModal}
-        onCreated={handleCreated}
-      />
     </>
   )
 }

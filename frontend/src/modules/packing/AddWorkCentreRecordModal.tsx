@@ -6,7 +6,7 @@ import type { Employee } from '../accounts/types'
 import { listPackingAllotments, recordWorkCentreOutput } from './api'
 import type { PackingAllotmentRow, WorkCentreRow } from './types'
 
-const { Text } = Typography
+const { Text, Link } = Typography
 
 interface FormValues {
   allotment: number
@@ -15,6 +15,22 @@ interface FormValues {
   downgraded: number
   rejected: number
   employee_ids?: number[]
+}
+
+/** A non-binding suggestion the operator can apply or ignore — same
+ * pattern as `PackagingProfileFormPage`/`ItemFormPage`'s own `Suggestion`.
+ * Never auto-fills: an operator's actually-recorded pouch count is a real
+ * fact this Job's reconciliation check compares against (see
+ * `services.packing_summary_for_allotment`), so silently overwriting it
+ * with the theoretical ratio would make that check meaningless.
+ */
+function Suggestion({ value, onUse }: { value: string | null; onUse: () => void }) {
+  if (!value) return null
+  return (
+    <div style={{ marginTop: -16, marginBottom: 16, fontSize: 13, color: '#8c8c8c' }}>
+      Suggested: <span style={{ fontFamily: 'monospace' }}>{value}</span> <Link onClick={onUse}>Use</Link>
+    </div>
+  )
 }
 
 /** "Add Records" — one end-of-day entry for a Work Centre against one of
@@ -49,6 +65,17 @@ export default function AddWorkCentreRecordModal({
       listEmployees({ isActive: true }).then((response) => setEmployees(response.results))
     }
   }, [open, form])
+
+  const selectedAllotmentId = Form.useWatch('allotment', form) as number | undefined
+  const packedPlates = Form.useWatch('packed_plates', form) as number | undefined
+  const pouchesPacked = Form.useWatch('pouches_packed', form) as number | undefined
+
+  const selectedJob = jobs.find((job) => job.id === selectedAllotmentId)
+  const suggestedPouches =
+    selectedJob?.pieces_per_pouch && packedPlates
+      ? Math.floor(packedPlates / selectedJob.pieces_per_pouch)
+      : null
+  const showPouchSuggestion = suggestedPouches !== null && suggestedPouches !== (pouchesPacked ?? 0)
 
   if (!workCentre) return null
 
@@ -115,9 +142,24 @@ export default function AddWorkCentreRecordModal({
         >
           <InputNumber min={0} style={{ width: '100%' }} />
         </Form.Item>
-        <Form.Item label="Packed Pouches" name="pouches_packed" initialValue={0}>
+        <Form.Item
+          label="Packed Pouches"
+          name="pouches_packed"
+          initialValue={0}
+          tooltip={
+            selectedJob?.pieces_per_pouch
+              ? `This SKU packs ${selectedJob.pieces_per_pouch} plates per pouch.`
+              : undefined
+          }
+        >
           <InputNumber min={0} style={{ width: '100%' }} />
         </Form.Item>
+        {showPouchSuggestion && (
+          <Suggestion
+            value={String(suggestedPouches)}
+            onUse={() => form.setFieldValue('pouches_packed', suggestedPouches)}
+          />
+        )}
         <Form.Item label="Downgraded (Standard)" name="downgraded" initialValue={0}>
           <InputNumber min={0} style={{ width: '100%' }} />
         </Form.Item>

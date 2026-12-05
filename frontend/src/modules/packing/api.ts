@@ -1,9 +1,12 @@
 import { apiFetch } from '../../shared/api/http'
 import type {
   BoxingRecordRow,
+  CreatePackingCorrectionPayload,
   DayReconciliation,
   PackingAllotmentRow,
   PackingAllotmentStatus,
+  PackingCorrectionRow,
+  PackingDay,
   PackingLineRow,
   RecordBoxingOutputPayload,
   RecordWorkCentreOutputPayload,
@@ -67,8 +70,10 @@ export function listWorkCentresLite(): Promise<WorkCentreRow[]> {
   return apiFetch<WorkCentreRow[]>('/packing-lite-work-centres/')
 }
 
-export function listWorkCentreRecords(): Promise<WorkCentreRecordRow[]> {
-  return apiFetch<WorkCentreRecordRow[]>('/packing-lite-work-centre-records/')
+export function listWorkCentreRecords(date?: string): Promise<WorkCentreRecordRow[]> {
+  return apiFetch<WorkCentreRecordRow[]>(
+    `/packing-lite-work-centre-records/${date ? `?date=${date}` : ''}`,
+  )
 }
 
 export function recordWorkCentreOutput(
@@ -80,8 +85,8 @@ export function recordWorkCentreOutput(
   })
 }
 
-export function listBoxingRecords(): Promise<BoxingRecordRow[]> {
-  return apiFetch<BoxingRecordRow[]>('/packing-lite-boxing-records/')
+export function listBoxingRecords(date?: string): Promise<BoxingRecordRow[]> {
+  return apiFetch<BoxingRecordRow[]>(`/packing-lite-boxing-records/${date ? `?date=${date}` : ''}`)
 }
 
 export function recordBoxingOutput(
@@ -103,10 +108,31 @@ export function setWorkCentreStatus(
   })
 }
 
-export function getDayReconciliation(): Promise<DayReconciliation> {
-  return apiFetch<DayReconciliation>('/packing-lite-day-reconciliation/')
+export function getDayReconciliation(date?: string): Promise<DayReconciliation> {
+  return apiFetch<DayReconciliation>(
+    `/packing-lite-day-reconciliation/${date ? `?date=${date}` : ''}`,
+  )
 }
 
 export function closeToday(): Promise<{ date: string; closed_at: string }> {
   return apiFetch('/packing-lite-close-today/', { method: 'POST' })
+}
+
+export function listPackingDays(): Promise<PackingDay[]> {
+  return apiFetch<PackingDay[]>('/packing-lite-days/')
+}
+
+export function listPackingCorrections(date?: string): Promise<PackingCorrectionRow[]> {
+  return apiFetch<PackingCorrectionRow[]>(
+    `/packing-lite-corrections/${date ? `?date=${date}` : ''}`,
+  )
+}
+
+export function createPackingCorrection(
+  payload: CreatePackingCorrectionPayload,
+): Promise<PackingCorrectionRow> {
+  return apiFetch<PackingCorrectionRow>('/packing-lite-corrections/', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  })
 }

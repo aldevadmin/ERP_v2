@@ -85,21 +85,21 @@ afterEach(() => {
 })
 
 describe('PackagingProfileFormPage — wizard shell', () => {
-  it('shows all 5 steps', async () => {
+  it('shows all 4 steps', async () => {
     render(
       <MemoryRouter>
         <PackagingProfileFormPage />
       </MemoryRouter>,
     )
 
-    for (const label of ['Basics', 'Recipe', 'Materials', 'Specifications', 'Review']) {
+    for (const label of ['Basics', 'Materials', 'Specifications', 'Review']) {
       expect(screen.getByText(label)).toBeInTheDocument()
     }
   })
 })
 
 describe('PackagingProfileFormPage — Basics', () => {
-  it('creates the profile, lands on Recipe, then moves to Materials on Continue', async () => {
+  it('creates the profile and lands on Materials on Continue', async () => {
     const created: PackagingProfile = {
       id: 1,
       code: 'PKG-1',
@@ -161,11 +161,6 @@ describe('PackagingProfileFormPage — Basics', () => {
       }),
     )
 
-    expect(await screen.findByText('Finished (Good)')).toBeInTheDocument()
-
-    fireEvent.click(await screen.findByRole('button', { name: 'Save & Continue →' }))
-
-    await waitFor(() => expect(mockedApi.updatePackagingProfileVersion).toHaveBeenCalled())
     expect(
       await screen.findByText('What packaging materials does this profile use?'),
     ).toBeInTheDocument()

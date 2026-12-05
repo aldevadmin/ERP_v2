@@ -13,12 +13,13 @@ from django.utils import timezone
 from apps.customers.models import Customer
 from apps.export_orders.models import ExportOrder, ExportOrderLine
 from apps.items.models import Item, ItemGroup
-from apps.packing_lite.models import PackingAllotment, WorkCentreRouteNodeV1
+from apps.packing_lite.models import PackingAllotment, WorkCentreRecord, WorkCentreRouteNodeV1
 from apps.packing_lite.services import record_boxing_output, record_work_centre_output
 from apps.processes.models import (
     OutputClassification,
     ProcessCategory,
     ProcessDefinition,
+    ProcessExecution,
     ProcessInputDefinition,
     ProcessOutputDefinition,
 )
@@ -92,6 +93,31 @@ def allotment_without_item(line_without_item, organization):
     return PackingAllotment.objects.create(
         export_order_line=line_without_item, date=timezone.localdate(), allotted_cartons=5,
         status=PackingAllotment.Status.RELEASED, released_at=timezone.now(), organization=organization,
+    )
+
+
+def _add_pouches_packed(allotment: PackingAllotment, quantity: int) -> WorkCentreRecord:
+    """A minimal `WorkCentreRecord` so `record_boxing_output`'s pouches-
+    available check has something to read — only `pouches_packed`
+    matters here, so the execution it wraps is a bare stand-in. Mirrors
+    `test_boxing.py`'s own helper of the same name.
+    """
+    category = ProcessCategory.objects.create(
+        name=f"Packing-{quantity}", organization=allotment.organization
+    )
+    definition = ProcessDefinition.objects.create(
+        name=f"Packing-{quantity}", code=f"PACK-{quantity}", organization=allotment.organization
+    )
+    version = OldProcessDefinitionVersion.objects.create(
+        process_definition=definition, version_number=1, category=category,
+        organization=allotment.organization,
+    )
+    execution = ProcessExecution.objects.create(
+        process_version=version, date=timezone.localdate(), organization=allotment.organization
+    )
+    return WorkCentreRecord.objects.create(
+        allotment=allotment, execution=execution, pouches_packed=quantity,
+        organization=allotment.organization,
     )
 
 
@@ -288,7 +314,9 @@ class TestBoxingOutputGenericEngineGate:
         )
         return work_centre
 
-    def _v1_boxing_node(self, organization, *, with_mapping_for: Item | None) -> ProcessRouteNodeV1:
+    def _v1_boxing_node(
+        self, organization, *, with_mapping_for: Item | None, second_input: bool = False
+    ) -> ProcessRouteNodeV1:
         pouch_group = ItemGroup.objects.create(name="Pouch Group", organization=organization)
         box_group = ItemGroup.objects.create(name="Box Group", organization=organization)
         category = ProcessCategory.objects.create(name="Boxing Cat V1", organization=organization)
@@ -301,6 +329,16 @@ class TestBoxingOutputGenericEngineGate:
         ProcessInputDefinitionV1.objects.create(
             process_version=version, sequence=1, item_group=pouch_group, uom="PC", organization=organization
         )
+        # An optional, deliberately UNMAPPED second input — a Carton
+        # (empty material) role — proving `_validate_against_generic_
+        # engine` checks every input, not just the first.
+        carton_group = None
+        if second_input:
+            carton_group = ItemGroup.objects.create(name="Carton Group", organization=organization)
+            ProcessInputDefinitionV1.objects.create(
+                process_version=version, sequence=2, item_group=carton_group, uom="PC",
+                organization=organization,
+            )
         ProcessOutputDefinitionV1.objects.create(
             process_version=version, sequence=1, item_group=box_group,
             classification=OutputClassification.objects.get(name="Good"), uom="PC", organization=organization,
@@ -319,9 +357,12 @@ class TestBoxingOutputGenericEngineGate:
                 item_group=pouch_group, organization=organization,
             )
             ProcessRouteItemMappingV1.objects.create(
-                route_version=route_version, node=node, input_definition=version.inputs.first(),
+                route_version=route_version, node=node, input_definition=version.inputs.get(sequence=1),
                 target_item=with_mapping_for, resolved_item=pouch_item, organization=organization,
             )
+            # Deliberately no mapping created for the second (Carton) input
+            # even when `second_input=True` — that's the point of the test
+            # that uses it.
             with_mapping_for.item_group = box_group
             with_mapping_for.classification = OutputClassification.objects.get(name="Good")
             with_mapping_for.save(update_fields=["item_group", "classification"])
@@ -332,6 +373,7 @@ class TestBoxingOutputGenericEngineGate:
         return node
 
     def test_migrated_boxing_work_centre_accepts_a_mapped_sku(self, organization, allotment, finished_item):
+        _add_pouches_packed(allotment, 100)  # allotment's line has pouches_per_carton=10
         work_centre = self._boxing_work_centre(organization, "WCBOX-OK")
         node = self._v1_boxing_node(organization, with_mapping_for=finished_item)
         WorkCentreRouteNodeV1.objects.create(
@@ -345,8 +387,29 @@ class TestBoxingOutputGenericEngineGate:
         assert record is not None
 
     def test_migrated_boxing_work_centre_rejects_an_unmapped_sku(self, organization, allotment, finished_item):
+        _add_pouches_packed(allotment, 100)
         work_centre = self._boxing_work_centre(organization, "WCBOX-UNMAPPED")
         node = self._v1_boxing_node(organization, with_mapping_for=None)
+        WorkCentreRouteNodeV1.objects.create(
+            work_centre=work_centre, route_node=node, organization=organization
+        )
+
+        with pytest.raises(ValueError, match="isn't mapped"):
+            record_boxing_output(
+                allotment=allotment, work_centre=work_centre, boxes_packed=8, employee_ids=[], user=None,
+            )
+
+    def test_migrated_boxing_work_centre_rejects_when_second_input_is_unmapped(
+        self, organization, allotment, finished_item
+    ):
+        """A process with two inputs (e.g. Pouch + empty Carton) must have
+        BOTH resolvable, not just the first — the bug this test guards
+        against would silently skip validating every input after the
+        first.
+        """
+        _add_pouches_packed(allotment, 100)
+        work_centre = self._boxing_work_centre(organization, "WCBOX-2IN")
+        node = self._v1_boxing_node(organization, with_mapping_for=finished_item, second_input=True)
         WorkCentreRouteNodeV1.objects.create(
             work_centre=work_centre, route_node=node, organization=organization
         )

@@ -1,10 +1,12 @@
 import { useEffect, useState } from 'react'
-import { Alert, Form, InputNumber, Modal, Select } from 'antd'
+import { Alert, Form, InputNumber, Modal, Select, Typography } from 'antd'
 import { ApiError } from '../../shared/api/http'
 import { listEmployees } from '../accounts/api'
 import type { Employee } from '../accounts/types'
 import { listPackingAllotments, recordBoxingOutput } from './api'
 import type { PackingAllotmentRow, WorkCentreRow } from './types'
+
+const { Text } = Typography
 
 interface FormValues {
   allotment: number
@@ -44,6 +46,10 @@ export default function AddBoxingRecordModal({
       listEmployees({ isActive: true }).then((response) => setEmployees(response.results))
     }
   }, [open, form])
+
+  const selectedAllotmentId = Form.useWatch('allotment', form) as number | undefined
+  const selectedJob = jobs.find((job) => job.id === selectedAllotmentId)
+  const availableBoxes = selectedJob?.available_boxes ?? null
 
   if (!workCentre) return null
 
@@ -102,11 +108,27 @@ export default function AddBoxingRecordModal({
         <Form.Item
           label="Boxes Packed"
           name="boxes_packed"
-          rules={[{ required: true, message: 'Enter how many boxes were packed.' }]}
           initialValue={0}
+          rules={[
+            { required: true, message: 'Enter how many boxes were packed.' },
+            {
+              validator: async (_, value: number) => {
+                if (availableBoxes !== null && value > availableBoxes) {
+                  throw new Error(`Only ${availableBoxes} box(es) can be packed from the pouches recorded so far.`)
+                }
+              },
+            },
+          ]}
         >
-          <InputNumber min={0} style={{ width: '100%' }} />
+          <InputNumber min={0} max={availableBoxes ?? undefined} style={{ width: '100%' }} />
         </Form.Item>
+        {selectedJob && (
+          <Text type="secondary" style={{ fontSize: 12, display: 'block', marginTop: -16, marginBottom: 16 }}>
+            {availableBoxes !== null
+              ? `${selectedJob.pouches_packed} pouches recorded, ${selectedJob.boxes_packed} already boxed — up to ${availableBoxes} more box(es) available.`
+              : `${selectedJob.pouches_packed} pouches recorded, ${selectedJob.boxes_packed} already boxed.`}
+          </Text>
+        )}
       </Form>
     </Modal>
   )

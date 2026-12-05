@@ -125,7 +125,9 @@ describe('WorkCentreFormPage — create', () => {
       ),
     )
     expect(await screen.findByText('Capable Processes')).toBeInTheDocument()
-    expect(screen.getByText('No processes mapped yet.')).toBeInTheDocument()
+    expect(
+      screen.getByText("No processes mapped yet — add one below so this Work Centre can record on Today's Work."),
+    ).toBeInTheDocument()
   })
 })
 

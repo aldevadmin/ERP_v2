@@ -94,6 +94,24 @@ export default function CloseTodayModal({
             },
           },
           {
+            title: 'Pouches (Recorded / Expected)',
+            key: 'pouching',
+            align: 'right',
+            render: (_, row) => {
+              if (row.expected_pouches === null || row.pouching_discrepancy === null) {
+                return <Text type="secondary">—</Text>
+              }
+              const mismatch = row.pouching_discrepancy !== 0
+              return (
+                <Text type={mismatch ? 'warning' : 'secondary'}>
+                  {row.pouches_packed.toLocaleString()} / {row.expected_pouches.toLocaleString()}
+                  {mismatch &&
+                    ` (${row.pouching_discrepancy > 0 ? '+' : ''}${row.pouching_discrepancy.toLocaleString()})`}
+                </Text>
+              )
+            },
+          },
+          {
             title: 'Boxes (Recorded / Expected)',
             key: 'boxing',
             align: 'right',
@@ -114,8 +132,8 @@ export default function CloseTodayModal({
         ]}
       />
       <Text type="secondary" style={{ fontSize: 12, display: 'block', marginTop: 8 }}>
-        Boxes vs. expected is a soft check against pouches recorded — a mismatch is logged for later
-        review, not blocked.
+        Pouches/Boxes vs. expected are soft checks against the plates/pouches recorded — a mismatch is
+        logged for later review, not blocked.
       </Text>
     </Modal>
   )

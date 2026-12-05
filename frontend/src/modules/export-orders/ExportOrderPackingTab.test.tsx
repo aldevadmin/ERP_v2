@@ -3,7 +3,7 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import ExportOrderPackingTab from './ExportOrderPackingTab'
 import * as exportOrdersApi from './api'
 import * as accountsApi from '../accounts/api'
-import type { PackingMonitorRow, PackingTransaction, PackingTransactionLogEntry } from './types'
+import type { PackingMonitorRow, PackingTransactionLogEntry } from './types'
 import type { Employee, Team } from '../accounts/types'
 
 vi.mock('./api')
@@ -60,14 +60,6 @@ function setupMocks() {
   })
 }
 
-async function setShiftTeam(dialog: HTMLElement, value: string) {
-  const input = within(dialog).getByLabelText('Shift / Team')
-  fireEvent.mouseDown(input)
-  fireEvent.change(input, { target: { value } })
-  await screen.findByRole('option', { name: value })
-  fireEvent.keyDown(input, { key: 'Enter', code: 'Enter', keyCode: 13 })
-}
-
 describe('ExportOrderPackingTab', () => {
   it('shows a readiness row with pieces-based figures and status', async () => {
     setupMocks()
@@ -81,89 +73,19 @@ describe('ExportOrderPackingTab', () => {
     expect(screen.getByText('On Track')).toBeInTheDocument()
   })
 
-  it('adds a manual packing transaction with cartons packed', async () => {
-    setupMocks()
-    const created: PackingTransaction = {
-      id: 1,
-      date: '2026-08-15',
-      entry_type: 'CARTON_COMPLETED',
-      cartons_packed: 5,
-      pouches_packed: null,
-      calculated_pieces: 250,
-      packed_by: 1,
-      packed_by_detail: employee,
-      shift_team: 'Morning Shift',
-      remarks: '',
-      entered_by: 'Coordinator',
-      created_at: '2026-08-15T00:00:00Z',
-    }
-    mockedApi.createPackingTransaction.mockResolvedValue(created)
-
-    render(<ExportOrderPackingTab exportOrderId={1} />)
-    await screen.findByText('CUST-SKU-1')
-
-    fireEvent.click(screen.getByRole('button', { name: /Add Manual Transaction/ }))
-    const dialog = await screen.findByRole('dialog')
-
-    expect(within(dialog).getByLabelText('SKU')).not.toBeDisabled()
-
-    fireEvent.mouseDown(within(dialog).getByLabelText('SKU'))
-    fireEvent.click(await screen.findByText('CUST-SKU-1 — Areca Plate'))
-
-    fireEvent.change(within(dialog).getByLabelText('Cartons Packed'), { target: { value: '5' } })
-
-    fireEvent.mouseDown(within(dialog).getByLabelText('Packed By'))
-    fireEvent.click(await screen.findByText('Ravi K'))
-
-    await setShiftTeam(dialog, 'Morning Shift')
-
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Add Transaction' }))
-
-    await waitFor(() =>
-      expect(mockedApi.createPackingTransaction).toHaveBeenCalledWith(1, 1, {
-        date: expect.any(String),
-        entry_type: 'CARTON_COMPLETED',
-        cartons_packed: 5,
-        pouches_packed: null,
-        packed_by: 1,
-        shift_team: 'Morning Shift',
-        remarks: '',
-      }),
-    )
-  })
-
-  it('rejects entering both pouches and cartons in the same transaction', async () => {
+  it('disables manual transaction entry — posted only from the Packing module', async () => {
     setupMocks()
 
     render(<ExportOrderPackingTab exportOrderId={1} />)
     await screen.findByText('CUST-SKU-1')
 
-    fireEvent.click(screen.getByRole('button', { name: /Add Manual Transaction/ }))
-    const dialog = await screen.findByRole('dialog')
-
-    fireEvent.change(within(dialog).getByLabelText('Pouches Packed'), { target: { value: '5' } })
-    fireEvent.change(within(dialog).getByLabelText('Cartons Packed'), { target: { value: '5' } })
-
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Add Transaction' }))
-
-    expect(
-      await within(dialog).findAllByText('Enter pouches OR cartons, not both.'),
-    ).not.toHaveLength(0)
-    expect(mockedApi.createPackingTransaction).not.toHaveBeenCalled()
-  })
-
-  it('prefills and locks the SKU when opened from a readiness row', async () => {
-    setupMocks()
-
-    render(<ExportOrderPackingTab exportOrderId={1} />)
-    await screen.findByText('CUST-SKU-1')
+    expect(screen.getByRole('button', { name: /Add Manual Transaction/ })).toBeDisabled()
 
     const row = screen.getByText('CUST-SKU-1').closest('tr')
     if (!row) throw new Error('row not found')
-    fireEvent.click(within(row).getByRole('button', { name: /Add Transaction/ }))
+    expect(within(row).getByRole('button', { name: /Add Transaction/ })).toBeDisabled()
 
-    const dialog = await screen.findByRole('dialog')
-    expect(within(dialog).getByLabelText('SKU')).toBeDisabled()
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
   })
 
   it('renders recent transactions and filters by SKU', async () => {

@@ -1,3 +1,4 @@
+from collections.abc import Iterable
 from datetime import date as date_type
 from typing import Any, cast
 
@@ -21,6 +22,7 @@ from apps.work_centres.models import WorkCentre
 from .models import (
     BoxingRecord,
     PackingAllotment,
+    PackingCorrection,
     PackingDayClosure,
     WorkCentreRecord,
     WorkCentreStatus,
@@ -139,6 +141,25 @@ def resolve_process_version_for_work_centre(work_centre: WorkCentre) -> ProcessD
     return capability.process_definition.current_version()
 
 
+def records_kind_for_work_centre(work_centre: WorkCentre) -> str:
+    """Which packing_lite recording action this Work Centre's configured
+    process actually supports — "SORTING" (has the Good/Standard/Scrap
+    output triple `record_work_centre_output` requires, i.e. "Add
+    Records"), "BOXING" (configured with anything else, i.e. "Add Boxing
+    Record"), or "UNCONFIGURED" (no process assigned yet). Deliberately
+    derived from the same check `record_work_centre_output` itself
+    enforces rather than a separately-set field, so Today's Work can never
+    show a button that would then fail.
+    """
+    version = resolve_process_version_for_work_centre(work_centre)
+    if version is None:
+        return "UNCONFIGURED"
+    classifications = set(version.outputs.values_list("classification__name", flat=True))
+    if {"Good", "Standard", "Scrap"}.issubset(classifications):
+        return "SORTING"
+    return "BOXING"
+
+
 def resolve_route_node_for_work_centre(work_centre: WorkCentre) -> ProcessRouteNodeV1 | None:
     """Which `apps.product_routes_v1` route step this Work Centre performs,
     if it's been migrated to the generic engine — see
@@ -186,8 +207,7 @@ def _validate_against_generic_engine(
 
     try:
         if input_quantity > 0:
-            input_def = process_version.inputs.first()
-            if input_def is not None:
+            for input_def in process_version.inputs.all():
                 resolve_item(
                     route_node.route_version, route_node, target_item, input_definition=input_def
                 )
@@ -329,6 +349,24 @@ def record_boxing_output(
     if input_def is None:
         raise ValueError(f"{work_centre.code}'s process has no input configured.")
 
+    # Unlike the plates-vs-pouches leg (a soft, never-blocking check — see
+    # `packing_summary_for_allotment`), this one IS enforced: you cannot
+    # physically box more units than there are pouches recorded to fill
+    # them from. Skipped when the line has no `pouches_per_carton` to
+    # judge against, same "not enough data" permissiveness used elsewhere.
+    per_carton = allotment.export_order_line.pouches_per_carton
+    if per_carton:
+        summary = packing_summary_for_allotment(allotment)
+        pouches_so_far = cast(int, summary["pouches_packed"])
+        boxes_so_far = cast(int, summary["boxes_packed"])
+        available_boxes = max(pouches_so_far // per_carton - boxes_so_far, 0)
+        if boxes_packed > available_boxes:
+            raise ValueError(
+                f"Only {available_boxes} more box(es) can be packed — "
+                f"{pouches_so_far} pouches recorded so far at {per_carton} per box, "
+                f"{boxes_so_far} already boxed."
+            )
+
     _validate_against_generic_engine(
         work_centre,
         allotment.export_order_line.item,
@@ -370,24 +408,44 @@ def record_boxing_output(
     )
 
 
-def boxing_summary_for_allotment(allotment: PackingAllotment) -> dict[str, int | None]:
-    """Pouches recorded vs. boxes recorded for one allotment, plus what the
-    box count "should" be given the line's own `pouches_per_carton` — the
-    soft-warning reconciliation surfaced on Close (see `close_pending_day`)
-    and the Close review screen (`views.DayReconciliationView`). `None`
-    fields mean "not enough data to judge" (no `pouches_per_carton` on the
-    line), not "no discrepancy" — never treated as a match.
+def packing_summary_for_allotment(allotment: PackingAllotment) -> dict[str, int | None]:
+    """Both legs of the packing chain reconciled for one allotment — plates
+    recorded vs. pouches recorded (against the line's `pieces_per_pouch`),
+    and pouches recorded vs. boxes recorded (against `pouches_per_carton`)
+    — the same soft-warning pattern for each: what the count "should" be
+    given the ratio, never blocking, surfaced on Close (see
+    `close_pending_day`) and the Close review screen
+    (`views.DayReconciliationView`). A `None` field means "not enough data
+    to judge" (no ratio set on the line), not "no discrepancy" — never
+    treated as a match. Formerly `boxing_summary_for_allotment` — renamed
+    when the plates-vs-pouches leg was added alongside the pre-existing
+    pouches-vs-boxes one.
     """
+    packed_plates = sum(
+        r.execution.output_quantity_for_classification("Good")
+        for r in allotment.work_centre_records.all()
+    )
     pouches_packed = sum(r.pouches_packed for r in allotment.work_centre_records.all())
     boxes_packed = sum(r.execution.total_output_quantity for r in allotment.boxing_records.all())
+
+    per_pouch = allotment.export_order_line.pieces_per_pouch
+    expected_pouches = packed_plates // per_pouch if per_pouch else None
+    pouching_discrepancy = (
+        pouches_packed - expected_pouches if expected_pouches is not None else None
+    )
+
     per_carton = allotment.export_order_line.pouches_per_carton
     expected_boxes = pouches_packed // per_carton if per_carton else None
-    discrepancy = boxes_packed - expected_boxes if expected_boxes is not None else None
+    boxing_discrepancy = boxes_packed - expected_boxes if expected_boxes is not None else None
+
     return {
+        "packed_plates": packed_plates,
         "pouches_packed": pouches_packed,
+        "expected_pouches": expected_pouches,
+        "pouching_discrepancy": pouching_discrepancy,
         "boxes_packed": boxes_packed,
         "expected_boxes": expected_boxes,
-        "boxing_discrepancy": discrepancy,
+        "boxing_discrepancy": boxing_discrepancy,
     }
 
 
@@ -428,25 +486,77 @@ def date_to_close() -> date_type:
     return blocking if blocking is not None else timezone.localdate()
 
 
+def packing_days_summary() -> list[dict[str, Any]]:
+    """One row per date that's ever had Packing floor activity — released
+    work, a closure, or both — newest first, for the Transactions screen.
+    `status` is CLOSED/PENDING purely by whether a `PackingDayClosure`
+    exists; `closeable` marks the one PENDING date (if any) that Close can
+    actually act on right now (see `date_to_close`) — closing always
+    happens in order, so an earlier overdue date blocks every later one.
+    Figures are summed live via `packing_summary_for_allotment` per
+    allotment on that date — the same numbers Close itself already shows,
+    never a separate calculation, so a closed date's row can never
+    disagree with what was actually closed.
+    """
+    released_dates = set(
+        PackingAllotment.objects.filter(status=PackingAllotment.Status.RELEASED).values_list(
+            "date", flat=True
+        )
+    )
+    closed_dates = set(PackingDayClosure.objects.values_list("date", flat=True))
+    closeable_date = date_to_close()
+
+    rows = []
+    for day in sorted(released_dates | closed_dates, reverse=True):
+        allotments = PackingAllotment.objects.filter(
+            status=PackingAllotment.Status.RELEASED, date=day
+        ).prefetch_related("work_centre_records__execution__outputs", "boxing_records__execution__outputs")
+        packed_plates = pouches_packed = boxes_packed = 0
+        for allotment in allotments:
+            summary = packing_summary_for_allotment(allotment)
+            packed_plates += cast(int, summary["packed_plates"])
+            pouches_packed += cast(int, summary["pouches_packed"])
+            boxes_packed += cast(int, summary["boxes_packed"])
+        is_closed = day in closed_dates
+        rows.append(
+            {
+                "date": day,
+                "status": "CLOSED" if is_closed else "PENDING",
+                "closeable": (not is_closed) and day == closeable_date,
+                "packed_plates": packed_plates,
+                "pouches_packed": pouches_packed,
+                "boxes_packed": boxes_packed,
+            }
+        )
+    return rows
+
+
 @transaction.atomic
 def close_pending_day(user: Any) -> PackingDayClosure:
     """"Close Today's Work" — ends whichever date `date_to_close` targets.
     Nothing about that date's own records changes; this just stamps it as
     closed, which is what `record_work_centre_output`/`record_boxing_
     output`/`release_drafts` check against afterward. Also takes the
-    pouches-vs-boxes reconciliation snapshot (see `boxing_summary_for_
-    allotment`) — a soft warning, so a discrepancy never blocks closing,
-    just gets permanently logged for later analysis.
+    plates-vs-pouches-vs-boxes reconciliation snapshot (see
+    `packing_summary_for_allotment`) — a soft warning, so a discrepancy
+    never blocks closing, just gets permanently logged for later analysis.
 
     This is also the one moment a Job's Boxing output becomes visible
-    outside this module: for every allotment with boxes recorded, this
-    posts a real `export_orders.PackingTransaction` (`CARTON_COMPLETED`,
-    same entry type the Export Orders team already logs manually) for the
-    box count — the same shared ledger `ExportOrderLine.packed_cartons`/
-    `packing_balance`/`last_packing_transaction_at` already read, so
-    customer-facing progress updates the instant a day closes, with no
-    separate sync step. Plate/pouch output never posts here — only real
-    cartons do, and Boxing is the only step that produces those.
+    outside this module: for every `ExportOrderLine` with boxes recorded
+    on this date, this posts one real `export_orders.PackingTransaction`
+    (`CARTON_COMPLETED`, same entry type the Export Orders team already
+    logs manually) summing that line's boxes across every allotment
+    released for it today — a line released twice in one day (see
+    `PackingAllotment`'s own docstring) still gets a single daily summary
+    row, not one per release. Same shared ledger `ExportOrderLine.
+    packed_cartons`/`packing_balance`/`last_packing_transaction_at`
+    already read, so customer-facing progress updates the instant a day
+    closes, with no separate sync step. Plate/pouch output never posts
+    here — only real cartons do, and Boxing is the only step that
+    produces those. Deliberately Close-time only, not live during the
+    day — `PackingTransaction` is the authoritative ledger, so it only
+    ever receives numbers once a day is actually done, never a
+    still-changeable in-progress count.
     """
     target = date_to_close()
     if PackingDayClosure.objects.filter(date=target).exists():
@@ -459,8 +569,10 @@ def close_pending_day(user: Any) -> PackingDayClosure:
     organization = Organization.get_default()
     created_by = user if getattr(user, "is_authenticated", False) else None
     snapshot = []
+    boxes_by_line: dict[int, int] = {}
+    lines_by_id: dict[int, ExportOrderLine] = {}
     for allotment in allotments:
-        summary = boxing_summary_for_allotment(allotment)
+        summary = packing_summary_for_allotment(allotment)
         snapshot.append(
             {
                 "allotment_id": allotment.id,
@@ -469,19 +581,100 @@ def close_pending_day(user: Any) -> PackingDayClosure:
                 **summary,
             }
         )
-        boxes_packed = summary["boxes_packed"]
+        boxes_packed = cast(int, summary["boxes_packed"])
         if boxes_packed:
-            PackingTransaction.objects.create(
-                export_order_line=allotment.export_order_line,
-                date=target,
-                entry_type=PackingTransaction.EntryType.CARTON_COMPLETED,
-                cartons_packed=boxes_packed,
-                remarks="Boxing — recorded via the Packing module.",
-                created_by=created_by,
-            )
+            line = allotment.export_order_line
+            boxes_by_line[line.id] = boxes_by_line.get(line.id, 0) + boxes_packed
+            lines_by_id[line.id] = line
+
+    for line_id, total_boxes in boxes_by_line.items():
+        PackingTransaction.objects.create(
+            export_order_line=lines_by_id[line_id],
+            date=target,
+            entry_type=PackingTransaction.EntryType.CARTON_COMPLETED,
+            cartons_packed=total_boxes,
+            remarks="Boxing — recorded via the Packing module.",
+            created_by=created_by,
+        )
+
     return PackingDayClosure.objects.create(
         date=target,
         boxing_reconciliation=snapshot,
         organization=organization,
         created_by=created_by,
     )
+
+
+@transaction.atomic
+def apply_boxing_correction(
+    allotment: PackingAllotment, *, boxes_adjustment: int, reason: str, user: Any
+) -> PackingCorrection:
+    """Logs a signed adjustment against one Job's Boxing output — the only
+    way to fix a mistaken box count, since `BoxingRecord` entries are
+    otherwise immutable and a closed `PackingDayClosure` can never be
+    reopened (see `PackingCorrection`'s docstring). Only allowed once the
+    allotment's own date is already closed — corrections happen *after*
+    a day is finalized, not as a substitute for fixing an entry the same
+    day it was made. Also posts a real `export_orders.PackingTransaction`
+    for the same delta, so Export Orders' own Packing tab reflects it
+    immediately — `ExportOrderLine.packed_cartons` just sums every
+    transaction, so this nets in automatically, same mechanism
+    `close_pending_day` already uses for the normal daily summary.
+    """
+    reason = reason.strip()
+    if boxes_adjustment == 0:
+        raise ValueError("Enter a non-zero adjustment.")
+    if not reason:
+        raise ValueError("A reason is required.")
+    if not PackingDayClosure.objects.filter(date=allotment.date).exists():
+        raise ValueError(
+            f"{allotment.date} isn't closed yet — corrections can only be logged against a "
+            "closed day."
+        )
+
+    organization = Organization.get_default()
+    created_by = user if getattr(user, "is_authenticated", False) else None
+    txn = PackingTransaction.objects.create(
+        export_order_line=allotment.export_order_line,
+        date=allotment.date,
+        entry_type=PackingTransaction.EntryType.CARTON_COMPLETED,
+        cartons_packed=boxes_adjustment,
+        remarks=f"Correction: {reason}",
+        created_by=created_by,
+    )
+    return PackingCorrection.objects.create(
+        allotment=allotment,
+        boxes_adjustment=boxes_adjustment,
+        reason=reason,
+        packing_transaction=txn,
+        organization=organization,
+        created_by=created_by,
+    )
+
+
+def corrections_with_running_totals(corrections: Iterable[PackingCorrection]) -> list[dict[str, Any]]:
+    """Pairs each correction with the allotment's Boxes Packed total
+    immediately before (`old_value`) and after (`revised_value`) it was
+    applied. A running sum per allotment, walked in the order corrections
+    were actually logged (`created_at`) — not just each correction's own
+    `boxes_adjustment` — so a *second* correction on the same Job shows
+    the right "old" value (the *already-corrected* total), not the raw
+    original recording. The base ("old" for the first correction on a
+    Job) is `packing_summary_for_allotment`'s own `boxes_packed` — the
+    same figure the Transactions/Day Report screens already show.
+    """
+    ordered = sorted(corrections, key=lambda c: (c.allotment_id, c.created_at))
+    running: dict[int, int] = {}
+    result = []
+    for correction in ordered:
+        if correction.allotment_id not in running:
+            running[correction.allotment_id] = cast(
+                int, packing_summary_for_allotment(correction.allotment)["boxes_packed"]
+            )
+        old_value = running[correction.allotment_id]
+        revised_value = old_value + correction.boxes_adjustment
+        running[correction.allotment_id] = revised_value
+        result.append(
+            {"correction": correction, "old_value": old_value, "revised_value": revised_value}
+        )
+    return result

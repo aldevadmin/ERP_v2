@@ -58,6 +58,7 @@ import NewPackingLayout from '../modules/packing/PackingLayout'
 import AllOrdersPage from '../modules/packing/AllOrdersPage'
 import NewTodaysWorkPage from '../modules/packing/TodaysWorkPage'
 import TransactionsPage from '../modules/packing/TransactionsPage'
+import DayReportPage from '../modules/packing/DayReportPage'
 import PackingLayout from '../modules/packing-advanced/PackingLayout'
 import PackingOrdersPage from '../modules/packing-advanced/PackingOrdersPage'
 import WeeklyPackingPlannerPage from '../modules/packing-advanced/WeeklyPackingPlannerPage'
@@ -697,6 +698,7 @@ function AuthenticatedShell() {
                   </NewPackingLayout>
                 }
               />
+              <Route path="/packing/day-report/:date" element={<DayReportPage />} />
               <Route
                 path="/packing-advanced"
                 element={

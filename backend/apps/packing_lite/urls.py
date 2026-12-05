@@ -6,6 +6,8 @@ from .views import (
     CloseTodayView,
     DayReconciliationView,
     PackingAllotmentViewSet,
+    PackingCorrectionListView,
+    PackingDaysListView,
     PackingLineHoldView,
     PackingLineListView,
     PackingLineSelectView,
@@ -28,6 +30,8 @@ work_centre_status = WorkCentreStatusView.as_view()
 boxing_records = BoxingRecordListView.as_view()
 day_reconciliation = DayReconciliationView.as_view()
 close_today_view = CloseTodayView.as_view()
+packing_days = PackingDaysListView.as_view()
+packing_corrections = PackingCorrectionListView.as_view()
 
 urlpatterns = [
     path("packing-lines/", packing_lines, name="packing-lite-lines"),
@@ -56,4 +60,6 @@ urlpatterns = [
     ),
     path("packing-lite-day-reconciliation/", day_reconciliation, name="packing-lite-day-reconciliation"),
     path("packing-lite-close-today/", close_today_view, name="packing-lite-close-today"),
+    path("packing-lite-days/", packing_days, name="packing-lite-days"),
+    path("packing-lite-corrections/", packing_corrections, name="packing-lite-corrections"),
 ]

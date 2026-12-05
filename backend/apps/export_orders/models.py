@@ -826,12 +826,20 @@ class PackingTransaction(BaseModel):
     (`required_cartons`), not a separately-planned quantity, so there's
     nothing to anchor a plan to. This FKs straight to `ExportOrderLine`.
 
-    Two independent, monotonically-increasing sums (business-rules.md §6):
-    `CARTON_COMPLETED` entries feed `ExportOrderLine.packed_cartons`,
-    `POUCH_PACKED` entries feed `ExportOrderLine.extra_pouches`. Logging
-    pouches never increments packed cartons, and logging a carton never
-    decrements extra pouches — pouches packed without a completed carton
-    must never count as a fully packed carton.
+    Two independent sums (business-rules.md §6): `CARTON_COMPLETED`
+    entries feed `ExportOrderLine.packed_cartons`, `POUCH_PACKED` entries
+    feed `ExportOrderLine.extra_pouches`. Logging pouches never
+    increments packed cartons, and logging a carton never decrements
+    extra pouches — pouches packed without a completed carton must never
+    count as a fully packed carton. Each sum is normally monotonically
+    increasing, with one deliberate exception: `apps.packing_lite.
+    services.apply_boxing_correction` can post a negative-valued
+    `CARTON_COMPLETED` entry to correct a mistaken Boxing count from a
+    closed packing day — the sum simply nets it in, no special-casing
+    needed here or in `ExportOrderLine.packed_cartons`. That's the only
+    source of a negative `cartons_packed`/`pouches_packed`; a normal
+    manually-entered or Packing-module-posted transaction is always
+    positive.
     """
 
     class EntryType(models.TextChoices):
@@ -843,8 +851,10 @@ class PackingTransaction(BaseModel):
     )
     date = models.DateField()
     entry_type = models.CharField(max_length=20, choices=EntryType.choices)
-    cartons_packed = models.PositiveIntegerField(null=True, blank=True)
-    pouches_packed = models.PositiveIntegerField(null=True, blank=True)
+    # Signed, not `PositiveIntegerField` — see class docstring on the one
+    # deliberate negative case (a packing_lite correction).
+    cartons_packed = models.IntegerField(null=True, blank=True)
+    pouches_packed = models.IntegerField(null=True, blank=True)
     # Nullable so existing rows don't need a backfill — required by the
     # serializer for new writes (same nullable-DB/required-API split as
     # ProcurementTransaction.vendor). Distinct from `created_by` (inherited

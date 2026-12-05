@@ -6,8 +6,12 @@ from rest_framework import serializers
 
 from apps.export_orders.models import PackingTransaction
 
-from .models import BoxingRecord, PackingAllotment, WorkCentreRecord
-from .services import boxing_summary_for_allotment, recorded_plates_for_allotment
+from .models import BoxingRecord, PackingAllotment, PackingCorrection, WorkCentreRecord
+from .services import (
+    packing_summary_for_allotment,
+    recorded_plates_for_allotment,
+    records_kind_for_work_centre,
+)
 
 
 def build_job_id(allotment: PackingAllotment) -> str | None:
@@ -97,6 +101,13 @@ class PackingAllotmentSerializer(serializers.ModelSerializer):
         source="export_order_line.pieces_per_carton", allow_null=True
     )
     total_pieces = serializers.SerializerMethodField()
+    # So "Add Boxing Record" can show/enforce how many boxes this Job's
+    # pouches actually support — same figures `packing_summary_for_
+    # allotment` already computes for the Close review screen, read here
+    # too rather than a second calculation.
+    pouches_packed = serializers.SerializerMethodField()
+    boxes_packed = serializers.SerializerMethodField()
+    available_boxes = serializers.SerializerMethodField()
 
     class Meta:
         model = PackingAllotment
@@ -117,11 +128,42 @@ class PackingAllotmentSerializer(serializers.ModelSerializer):
             "pouches_per_carton",
             "pieces_per_carton",
             "total_pieces",
+            "pouches_packed",
+            "boxes_packed",
+            "available_boxes",
         ]
         read_only_fields = ["date", "status", "released_at"]
 
     def get_pending_cartons(self, obj: PackingAllotment) -> int:
         return obj.export_order_line.packing_balance or 0
+
+    def _packing_summary(self, obj: PackingAllotment) -> dict[str, int | None]:
+        cache = getattr(self, "_packing_summary_cache", None)
+        if cache is None:
+            cache = {}
+            self._packing_summary_cache = cache
+        if obj.id not in cache:
+            cache[obj.id] = packing_summary_for_allotment(obj)
+        return cache[obj.id]
+
+    def get_pouches_packed(self, obj: PackingAllotment) -> int:
+        return cast(int, self._packing_summary(obj)["pouches_packed"])
+
+    def get_boxes_packed(self, obj: PackingAllotment) -> int:
+        return cast(int, self._packing_summary(obj)["boxes_packed"])
+
+    def get_available_boxes(self, obj: PackingAllotment) -> int | None:
+        """How many more boxes can be packed right now — `None` when the
+        line has no `pouches_per_carton` to judge against (unenforced,
+        same as `record_boxing_output` itself).
+        """
+        per_carton = obj.export_order_line.pouches_per_carton
+        if not per_carton:
+            return None
+        summary = self._packing_summary(obj)
+        pouches = cast(int, summary["pouches_packed"])
+        boxes = cast(int, summary["boxes_packed"])
+        return max(pouches // per_carton - boxes, 0)
 
     def get_packed_today_cartons(self, obj: PackingAllotment) -> int:
         return (
@@ -145,9 +187,12 @@ class WorkCentreRowSerializer(serializers.Serializer):
     """Row shape for the Work Centre list — real `work_centres.WorkCentre`
     master data, nothing this module owns. Recording (`Add Records`)
     happens through a modal keyed off `id`/`code`, not tracked as
-    persistent state on the row itself. `status` is the one thing this
-    module adds (see `WorkCentreStatus`) — a manual Running/Down flag, not
-    derived from anything.
+    persistent state on the row itself. `status` is one thing this module
+    adds (see `WorkCentreStatus`) — a manual Running/Down flag, not
+    derived from anything. `records_kind` is the other — which recording
+    action(s) this Work Centre actually supports, derived from its
+    configured process (see `services.records_kind_for_work_centre`), not
+    a separately-set field.
     """
 
     id = serializers.IntegerField()
@@ -155,10 +200,14 @@ class WorkCentreRowSerializer(serializers.Serializer):
     name = serializers.CharField()
     is_active = serializers.BooleanField()
     status = serializers.SerializerMethodField()
+    records_kind = serializers.SerializerMethodField()
 
     def get_status(self, obj) -> str:
         status_flag = getattr(obj, "packing_lite_status", None)
         return status_flag.status if status_flag else "RUNNING"
+
+    def get_records_kind(self, obj) -> str:
+        return records_kind_for_work_centre(obj)
 
 
 class WorkCentreRecordSerializer(serializers.ModelSerializer):
@@ -170,6 +219,7 @@ class WorkCentreRecordSerializer(serializers.ModelSerializer):
 
     job_id = serializers.SerializerMethodField()
     work_centre_code = serializers.CharField(source="execution.work_centre.code")
+    work_centre_name = serializers.CharField(source="execution.work_centre.name")
     customer_name = serializers.CharField(source="allotment.export_order_line.export_order.customer.name")
     order_no = serializers.CharField(source="allotment.export_order_line.export_order.order_number")
     customer_sku_code = serializers.CharField(source="allotment.export_order_line.customer_sku_code")
@@ -177,6 +227,7 @@ class WorkCentreRecordSerializer(serializers.ModelSerializer):
     downgraded = serializers.SerializerMethodField()
     rejected = serializers.SerializerMethodField()
     total_plates = serializers.SerializerMethodField()
+    operators = serializers.SerializerMethodField()
 
     class Meta:
         model = WorkCentreRecord
@@ -184,6 +235,7 @@ class WorkCentreRecordSerializer(serializers.ModelSerializer):
             "id",
             "job_id",
             "work_centre_code",
+            "work_centre_name",
             "customer_name",
             "order_no",
             "customer_sku_code",
@@ -192,11 +244,15 @@ class WorkCentreRecordSerializer(serializers.ModelSerializer):
             "downgraded",
             "rejected",
             "total_plates",
+            "operators",
             "created_at",
         ]
 
     def get_job_id(self, obj: WorkCentreRecord) -> str | None:
         return build_job_id(obj.allotment)
+
+    def get_operators(self, obj: WorkCentreRecord) -> list[str]:
+        return [e.full_name for e in obj.execution.employees.all()]
 
     def get_packed_plates(self, obj: WorkCentreRecord) -> int:
         return obj.execution.output_quantity_for_classification("Good")
@@ -220,10 +276,12 @@ class BoxingRecordSerializer(serializers.ModelSerializer):
 
     job_id = serializers.SerializerMethodField()
     work_centre_code = serializers.CharField(source="execution.work_centre.code")
+    work_centre_name = serializers.CharField(source="execution.work_centre.name")
     customer_name = serializers.CharField(source="allotment.export_order_line.export_order.customer.name")
     order_no = serializers.CharField(source="allotment.export_order_line.export_order.order_number")
     customer_sku_code = serializers.CharField(source="allotment.export_order_line.customer_sku_code")
     boxes_packed = serializers.SerializerMethodField()
+    operators = serializers.SerializerMethodField()
 
     class Meta:
         model = BoxingRecord
@@ -231,12 +289,17 @@ class BoxingRecordSerializer(serializers.ModelSerializer):
             "id",
             "job_id",
             "work_centre_code",
+            "work_centre_name",
             "customer_name",
             "order_no",
             "customer_sku_code",
             "boxes_packed",
+            "operators",
             "created_at",
         ]
+
+    def get_operators(self, obj: BoxingRecord) -> list[str]:
+        return [e.full_name for e in obj.execution.employees.all()]
 
     def get_job_id(self, obj: BoxingRecord) -> str | None:
         return build_job_id(obj.allotment)
@@ -263,10 +326,16 @@ class DayReconciliationRowSerializer(serializers.Serializer):
     allotted_plates = serializers.SerializerMethodField()
     recorded_plates = serializers.SerializerMethodField()
     shortfall_plates = serializers.SerializerMethodField()
-    # Pouches-vs-boxes reconciliation — a soft warning, see
-    # `services.boxing_summary_for_allotment`. Computed once per row and
-    # reused across these four fields rather than re-summing four times.
+    # Plates-vs-pouches-vs-boxes reconciliation — a soft warning, see
+    # `services.packing_summary_for_allotment`. Computed once per row and
+    # reused across these fields rather than re-summing repeatedly.
+    # `packed_plates` is Good-grade output only (what actually gets
+    # pouched) — distinct from `recorded_plates` above, which is total
+    # Good+Standard+Scrap production.
+    packed_plates = serializers.SerializerMethodField()
     pouches_packed = serializers.SerializerMethodField()
+    expected_pouches = serializers.SerializerMethodField()
+    pouching_discrepancy = serializers.SerializerMethodField()
     boxes_packed = serializers.SerializerMethodField()
     expected_boxes = serializers.SerializerMethodField()
     boxing_discrepancy = serializers.SerializerMethodField()
@@ -289,23 +358,69 @@ class DayReconciliationRowSerializer(serializers.Serializer):
             return None
         return allotted - self.get_recorded_plates(obj)
 
-    def _boxing_summary(self, obj: PackingAllotment) -> dict[str, int | None]:
-        cache = getattr(self, "_boxing_summary_cache", None)
+    def _packing_summary(self, obj: PackingAllotment) -> dict[str, int | None]:
+        cache = getattr(self, "_packing_summary_cache", None)
         if cache is None:
             cache = {}
-            self._boxing_summary_cache = cache
+            self._packing_summary_cache = cache
         if obj.id not in cache:
-            cache[obj.id] = boxing_summary_for_allotment(obj)
+            cache[obj.id] = packing_summary_for_allotment(obj)
         return cache[obj.id]
 
+    def get_packed_plates(self, obj: PackingAllotment) -> int:
+        return cast(int, self._packing_summary(obj)["packed_plates"])
+
     def get_pouches_packed(self, obj: PackingAllotment) -> int:
-        return cast(int, self._boxing_summary(obj)["pouches_packed"])
+        return cast(int, self._packing_summary(obj)["pouches_packed"])
+
+    def get_expected_pouches(self, obj: PackingAllotment) -> int | None:
+        return self._packing_summary(obj)["expected_pouches"]
+
+    def get_pouching_discrepancy(self, obj: PackingAllotment) -> int | None:
+        return self._packing_summary(obj)["pouching_discrepancy"]
 
     def get_boxes_packed(self, obj: PackingAllotment) -> int:
-        return cast(int, self._boxing_summary(obj)["boxes_packed"])
+        return cast(int, self._packing_summary(obj)["boxes_packed"])
 
     def get_expected_boxes(self, obj: PackingAllotment) -> int | None:
-        return self._boxing_summary(obj)["expected_boxes"]
+        return self._packing_summary(obj)["expected_boxes"]
 
     def get_boxing_discrepancy(self, obj: PackingAllotment) -> int | None:
-        return self._boxing_summary(obj)["boxing_discrepancy"]
+        return self._packing_summary(obj)["boxing_discrepancy"]
+
+
+class PackingCorrectionSerializer(serializers.ModelSerializer):
+    """Row shape for a logged Boxing correction — see
+    `services.apply_boxing_correction`. `job_id` identifies which Job
+    this corrects, same format as everywhere else in this module.
+    """
+
+    job_id = serializers.SerializerMethodField()
+    date = serializers.DateField(source="allotment.date", read_only=True)
+    customer_sku_code = serializers.CharField(
+        source="allotment.export_order_line.customer_sku_code", read_only=True
+    )
+    created_by_name = serializers.SerializerMethodField()
+
+    class Meta:
+        model = PackingCorrection
+        fields = [
+            "id",
+            "allotment",
+            "date",
+            "job_id",
+            "customer_sku_code",
+            "boxes_adjustment",
+            "reason",
+            "created_by_name",
+            "created_at",
+        ]
+        read_only_fields = ["id", "date", "job_id", "customer_sku_code", "created_by_name", "created_at"]
+
+    def get_job_id(self, obj: PackingCorrection) -> str | None:
+        return build_job_id(obj.allotment)
+
+    def get_created_by_name(self, obj: PackingCorrection) -> str:
+        if obj.created_by is None:
+            return ""
+        return obj.created_by.get_full_name() or obj.created_by.username
